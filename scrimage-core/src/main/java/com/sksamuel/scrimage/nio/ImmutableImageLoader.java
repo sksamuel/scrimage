@@ -1,5 +1,6 @@
 package com.sksamuel.scrimage.nio;
 
+import com.sksamuel.scrimage.Dimension;
 import com.sksamuel.scrimage.ImmutableImage;
 import com.sksamuel.scrimage.format.Format;
 import com.sksamuel.scrimage.format.FormatDetector;
@@ -317,6 +318,68 @@ public class ImmutableImageLoader {
 
    private static int clamp(int value) {
       return Math.max(0, Math.min(255, value));
+   }
+
+   /**
+    * Returns the width and height of the image in the given bytes without decoding its pixels,
+    * where its reader can read them from the format's header (the javax.imageio formats, PNG,
+    * and WebP with scrimage-webp); other formats are decoded to be measured.
+    *
+    * <p>The result is the size {@link #fromBytes} would load: the {@link #sourceRegion} is
+    * applied, and the sides are swapped when {@link #detectOrientation} would turn the image a
+    * quarter turn.
+    */
+   public Dimension dimensionsFromBytes(byte[] bytes) throws IOException {
+      return dimensions(new ByteArrayImageSource(bytes));
+   }
+
+   /** As {@link #dimensionsFromBytes}, reading the image from the given file. */
+   public Dimension dimensionsFromFile(File file) throws IOException {
+      if (!file.exists()) throw new FileNotFoundException(file.toString());
+      return dimensions(new FileImageSource(file));
+   }
+
+   /** As {@link #dimensionsFromBytes}, reading the image from the given path. */
+   public Dimension dimensionsFromPath(Path path) throws IOException {
+      return dimensionsFromFile(path.toFile());
+   }
+
+   /**
+    * As {@link #dimensionsFromBytes}, reading the image from the given stream.
+    * The stream should be closed by the caller after this method has returned.
+    */
+   public Dimension dimensionsFromStream(InputStream in) throws IOException {
+      if (in == null)
+         throw new IOException("Input stream is null");
+      return dimensions(new InputStreamImageSource(in));
+   }
+
+   /** As {@link #dimensionsFromBytes}, reading the image from the given source. */
+   public Dimension dimensions(ImageSource source) throws IOException {
+
+      ImageSource cached = new CachedImageSource(source);
+      Dimension stored;
+      if (readers.isEmpty())
+         stored = ImageReaders.dimensions(cached, classloader);
+      else
+         stored = ImageReaders.dimensions(cached, readers);
+
+      int width = stored.getX();
+      int height = stored.getY();
+      if (rectangle != null) {
+         // javax.imageio clips a source region to the image's bounds in the same way.
+         Rectangle region = rectangle.intersection(new Rectangle(0, 0, width, height));
+         if (region.isEmpty())
+            throw new IOException("The source region " + rectangle + " lies outside the image's bounds " + width + "x" + height);
+         width = region.width;
+         height = region.height;
+      }
+
+      // load() reorients from the metadata it associates, so it needs both settings.
+      if (metadata && reorientate && OrientationTools.swapsDimensions(ImageMetadata.load(cached))) {
+         return new Dimension(height, width);
+      }
+      return new Dimension(width, height);
    }
 
    public ImmutableImage load(ImageSource source) throws IOException {

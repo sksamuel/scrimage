@@ -77,6 +77,33 @@ The `ImmutableImageLoader` has several options to customize loading.
 | type              | Sets the BufferedImage type that the loaded image should use. If unspecified then the default of the reader implementation is used                            |
 | sourceRegion      | Sets an area to load from the image. If you are loading an image to immediately crop, then this operation can result in less bytes being read from the source |
 
+### Reading dimensions only
+
+To find an image's width and height without decoding its pixels, use the loader's `dimensions` methods.
+The size is read from the format's header by the javax.imageio readers, the PNG reader and, with
+`scrimage-webp`, the WebP reader; other formats are decoded to be measured.
+
+The result is the size the same loader would load: `sourceRegion` is applied, and the width and height are
+swapped when `detectOrientation` would turn the image a quarter turn.
+
+=== "Java"
+
+    ```java
+    Dimension size = ImmutableImage.loader().dimensionsFromBytes(bytes);
+    ```
+
+=== "Kotlin"
+
+    ```kotlin
+    val size = ImmutableImage.loader().dimensionsFromBytes(bytes)
+    ```
+
+=== "Scala"
+
+    ```scala
+    val size = ImmutableImage.loader().dimensionsFromBytes(bytes)
+    ```
+
 
 ## Writing
 
