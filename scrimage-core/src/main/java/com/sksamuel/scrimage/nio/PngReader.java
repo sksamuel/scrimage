@@ -3,6 +3,7 @@ package com.sksamuel.scrimage.nio;
 import ar.com.hjg.pngj.ImageLineHelper;
 import ar.com.hjg.pngj.ImageLineInt;
 import ar.com.hjg.pngj.PngjException;
+import com.sksamuel.scrimage.Dimension;
 import com.sksamuel.scrimage.ImmutableImage;
 import com.sksamuel.scrimage.metadata.ImageMetadata;
 import com.sksamuel.scrimage.pixels.PixelTools;
@@ -30,6 +31,28 @@ public class PngReader implements ImageReader {
       // RuntimeException to callers that use this reader directly.
       try {
          return decode(bytes, rectangle);
+      } catch (PngjException e) {
+         throw new IOException("Could not read PNG: " + e.getMessage(), e);
+      }
+   }
+
+   /**
+    * Reads the width and height from the PNG's IHDR chunk, which pngj parses on opening,
+    * without decoding any rows.
+    */
+   @Override
+   public Dimension dimensions(byte[] bytes) throws IOException {
+
+      if (!isPng(bytes))
+         return null;
+
+      try {
+         ar.com.hjg.pngj.PngReader pngr = new ar.com.hjg.pngj.PngReader(new ByteArrayInputStream(bytes));
+         try {
+            return new Dimension(pngr.imgInfo.cols, pngr.imgInfo.rows);
+         } finally {
+            pngr.close();
+         }
       } catch (PngjException e) {
          throw new IOException("Could not read PNG: " + e.getMessage(), e);
       }
