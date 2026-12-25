@@ -21,6 +21,7 @@ import thirdparty.romainguy.BlendingMode;
 
 import java.awt.*;
 import java.awt.geom.Point2D;
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 
 public class VignetteFilter implements Filter {
@@ -43,6 +44,13 @@ public class VignetteFilter implements Filter {
         if (!(blur >= 0 && blur <= 1)) {
             throw new IllegalArgumentException("blur must be in [0, 1]; got " + blur);
         }
+        // end scales the radius of the RadialGradientPaint (image.radius() * end),
+        // which requires a radius strictly greater than zero. Without this check,
+        // end <= 0 surfaced at apply time as a cryptic "Radius must be greater
+        // than zero" from RadialGradientPaint.
+        if (!(end > 0 && end <= 1)) {
+            throw new IllegalArgumentException("end must be in (0, 1]; got " + end);
+        }
         this.start = start;
         this.end = end;
         this.blur = blur;
@@ -58,7 +66,10 @@ public class VignetteFilter implements Filter {
         ImmutableImage target = image.blank();
         Graphics2D g2 = (Graphics2D) target.awt().getGraphics();
         try {
-            float radius = image.radius() * end;
+            // AwtImage.radius() truncates to an int, so a 1x1 image has radius 0
+            // (sqrt(0.5) -> 0) and RadialGradientPaint would throw "Radius must be
+            // greater than zero". Floor the gradient radius at one pixel.
+            float radius = Math.max(1f, image.radius() * end);
 
             final float fraction;
             if (start == 0) fraction = 0.01f;
@@ -84,6 +95,16 @@ public class VignetteFilter implements Filter {
         return target;
     }
 
+
+    /**
+     * The vignette is composited with {@link BlendComposite}, which requires an int-backed
+     * raster and reads alpha from the raw data elements (0 for TYPE_INT_RGB / TYPE_INT_BGR),
+     * so only TYPE_INT_ARGB is supported; other images are converted first.
+     */
+    @Override
+    public int[] types() {
+        return new int[]{BufferedImage.TYPE_INT_ARGB};
+    }
 
     @Override
     public void apply(ImmutableImage image) throws IOException {

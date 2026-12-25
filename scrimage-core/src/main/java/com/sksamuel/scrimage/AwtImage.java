@@ -13,8 +13,10 @@ import com.sksamuel.scrimage.subpixel.LinearSubpixelInterpolator;
 
 import java.awt.*;
 import java.awt.image.BufferedImage;
+import java.awt.image.ColorModel;
 import java.awt.image.DataBuffer;
 import java.awt.image.DataBufferInt;
+import java.awt.image.IndexColorModel;
 import java.awt.image.Raster;
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -22,11 +24,11 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 
 /**
  * Wraps an AWT BufferedImage with some basic helper functions related to sizes, pixels etc.
@@ -429,7 +431,10 @@ public class AwtImage {
          throw new IllegalArgumentException(
             "Patch (" + x + "," + y + " " + patchWidth + "x" + patchHeight + ") falls outside image bounds " + width + "x" + height);
       }
-      return patchFrom(pixels(), x, y, patchWidth, patchHeight);
+      // Read only the requested region rather than materialising every pixel in
+      // the image; pixels(x, y, w, h) returns the patch in the same row-major
+      // order, with the same absolute coordinates, as patchFrom would extract.
+      return pixels(x, y, patchWidth, patchHeight);
    }
 
    // Internal helper, callers (this::patch, this::patches) are responsible
@@ -501,16 +506,73 @@ public class AwtImage {
     */
    public Set<RGBColor> colours() {
       // Dedupe the packed ints first so RGBColor is only allocated once per
-      // distinct colour, rather than once per pixel.
+      // distinct colour, rather than once per pixel. A primitive open-addressing
+      // set is used instead of IntStream.distinct(), which boxes every pixel.
       int[] argb = argbints();
-      return Arrays.stream(argb).distinct().mapToObj(RGBColor::fromARGBInt).collect(Collectors.toSet());
+      int[] distinct = distinctInts(argb);
+      Set<RGBColor> colours = new HashSet<>(Math.max(16, (int) (distinct.length / 0.75f) + 1));
+      for (int v : distinct) colours.add(RGBColor.fromARGBInt(v));
+      return colours;
+   }
+
+   /**
+    * Returns the distinct values of the given array, in no particular order.
+    */
+   private static int[] distinctInts(int[] values) {
+      // Power-of-two table, initially sized for up to 64k distinct colours and
+      // doubled as needed (load factor <= 0.5). 0 marks an empty slot, so the
+      // value 0 itself is tracked separately.
+      int capacity = 1 << 17;
+      int[] table = new int[capacity];
+      int mask = capacity - 1;
+      int size = 0;
+      boolean hasZero = false;
+      for (int v : values) {
+         if (v == 0) {
+            hasZero = true;
+            continue;
+         }
+         int i = mix(v) & mask;
+         while (true) {
+            int t = table[i];
+            if (t == v) break;
+            if (t == 0) {
+               table[i] = v;
+               size++;
+               if (size * 2 > capacity) {
+                  capacity <<= 1;
+                  int[] bigger = new int[capacity];
+                  mask = capacity - 1;
+                  for (int old : table) {
+                     if (old == 0) continue;
+                     int j = mix(old) & mask;
+                     while (bigger[j] != 0) j = (j + 1) & mask;
+                     bigger[j] = old;
+                  }
+                  table = bigger;
+               }
+               break;
+            }
+            i = (i + 1) & mask;
+         }
+      }
+      int[] out = new int[size + (hasZero ? 1 : 0)];
+      int k = 0;
+      for (int t : table) if (t != 0) out[k++] = t;
+      if (hasZero) out[k] = 0;
+      return out;
+   }
+
+   private static int mix(int v) {
+      int h = v * 0x9E3779B9;
+      return h ^ (h >>> 16);
    }
 
    /**
     * Counts the number of pixels with the given colour.
     *
     * @param color the colour to detect.
-    * @return the number of pixels that matched the colour of the given pixel
+    * @return the number of pixels that match the given colour
     */
    public long count(Color color) {
       int target = color.getRGB();
@@ -543,27 +605,67 @@ public class AwtImage {
    /**
     * Returns a new AWT BufferedImage from this image.
     *
-    * @param type the type of buffered image to create, if not specified then defaults to the current image type
+    * @param type the type of buffered image to create. See BufferedImage.TYPE_*
     * @return a new, non-shared, BufferedImage with the same data as this Image.
     */
    public BufferedImage toNewBufferedImage(int type) {
-      BufferedImage target = new BufferedImage(width, height, type);
       if (awt.getType() == type) {
          // Same type — copy the raster data directly. Going through
          // Graphics2D.drawImage would composite via SrcOver, which
          // premultiplies alpha and rounds away ±1 from each colour channel
          // when alpha doesn't divide 255 cleanly.
+         BufferedImage target = sameTypeCopyTarget(type);
          awt.copyData(target.getRaster());
+         return target;
       } else {
          // Type conversion — Graphics2D handles the colour-space conversion.
+         BufferedImage target = new BufferedImage(width, height, type);
          Graphics2D g2 = (Graphics2D) target.getGraphics();
          try {
             g2.drawImage(awt, 0, 0, null);
          } finally {
             g2.dispose();
          }
+         return target;
       }
-      return target;
+   }
+
+   /**
+    * Creates the target for a same-type raster copy. For palette-based types
+    * (TYPE_BYTE_INDEXED, TYPE_BYTE_BINARY) the target must reuse the source's own
+    * IndexColorModel: new BufferedImage(width, height, type) would get the *default*
+    * palette, and copyData copies raw palette indices, so every pixel would be
+    * remapped through the wrong palette.
+    */
+   private BufferedImage sameTypeCopyTarget(int type) {
+      return compatibleTarget(awt, width, height, type);
+   }
+
+   /**
+    * Creates a blank, uninitialized target image of the given dimensions that is
+    * compatible with the given source image, for operations that produce an image of
+    * the same type as the source (subimage, blank, rotate, nearest-neighbour scale, ...).
+    * <p>
+    * For most types this is simply new BufferedImage(w, h, type). Palette-based sources
+    * (IndexColorModel: TYPE_BYTE_INDEXED, TYPE_BYTE_BINARY) are the exception: that
+    * constructor would give the target Java's *default* palette (a 6x6x6 colour cube for
+    * TYPE_BYTE_INDEXED), and every colour subsequently written with setRGB would be snapped
+    * to the nearest default-palette entry. The target therefore reuses the source's own
+    * IndexColorModel, so colours taken from the source are stored exactly, and any other
+    * colour (e.g. a background) snaps to the nearest entry of the source's palette.
+    *
+    * @param source the image whose colour model the target must be compatible with
+    * @param w      the width of the target
+    * @param h      the height of the target
+    * @param type   the BufferedImage type to use for non palette-based sources; must not be TYPE_CUSTOM
+    * @return a new uninitialized BufferedImage
+    */
+   public static BufferedImage compatibleTarget(BufferedImage source, int w, int h, int type) {
+      ColorModel cm = source.getColorModel();
+      if (cm instanceof IndexColorModel) {
+         return new BufferedImage(cm, cm.createCompatibleWritableRaster(w, h), cm.isAlphaPremultiplied(), null);
+      }
+      return new BufferedImage(w, h, type);
    }
 
    /**
@@ -636,7 +738,33 @@ public class AwtImage {
       int neww = (int) Math.floor(width * cos + height * sin),
          newh = (int) Math.floor(height * cos + width * sin);
 
-      BufferedImage rotated = ImmutableImage.filled(neww, newh, bgcolor, getType()).awt();
+      // TYPE_CUSTOM (0) cannot be passed to the BufferedImage constructor;
+      // fall back to ARGB like blank()/empty()/fromAwt() do.
+      int type = getType() == BufferedImage.TYPE_CUSTOM ? BufferedImage.TYPE_INT_ARGB : getType();
+
+      if (awt.getColorModel() instanceof IndexColorModel) {
+         // Palette-based images must keep their own palette: a plain filled(..., type)
+         // target would get the default palette and remap every drawn pixel. Rendering
+         // with Graphics2D straight into a palette-based target is not exact either
+         // (Java2D dithers through a coarse inverse colour map), so rotate into an ARGB
+         // image first and copy the result back through setRGB, which maps each colour
+         // to its exact palette entry. Background colours that are not in the palette
+         // snap to the nearest source-palette entry.
+         BufferedImage argb = ImmutableImage.filled(neww, newh, bgcolor, BufferedImage.TYPE_INT_ARGB).awt();
+         rotateInto(argb, angle);
+         BufferedImage rotated = compatibleTarget(awt, neww, newh, type);
+         rotated.setRGB(0, 0, neww, newh, argb.getRGB(0, 0, neww, newh, null, 0, neww), 0, neww);
+         return rotated;
+      }
+
+      BufferedImage rotated = ImmutableImage.filled(neww, newh, bgcolor, type).awt();
+      rotateInto(rotated, angle);
+      return rotated;
+   }
+
+   private void rotateInto(BufferedImage rotated, Radians angle) {
+      int neww = rotated.getWidth();
+      int newh = rotated.getHeight();
       Graphics2D graphic = rotated.createGraphics();
       try {
          graphic.translate((neww - width) / 2.0, (newh - height) / 2.0);
@@ -645,7 +773,6 @@ public class AwtImage {
       } finally {
          graphic.dispose();
       }
-      return rotated;
    }
 
    /**
@@ -747,6 +874,15 @@ public class AwtImage {
    }
 
    /**
+    * Returns the per-channel distribution of pixel values across this image.
+    *
+    * @return a {@link Histogram} describing this image.
+    */
+   public Histogram histogram() {
+      return new Histogram(this);
+   }
+
+   /**
     * Returns true if all the pixels on this image are a single color.
     *
     * @param color the color to test pixels against
@@ -800,22 +936,24 @@ public class AwtImage {
     */
    public AwtImage clone(int imageType) {
       if (imageType <= 0) throw new IllegalArgumentException("Image type must be > 0");
-      BufferedImage target = new BufferedImage(awt.getWidth(null), awt.getHeight(null), imageType);
       if (awt.getType() == imageType) {
          // Same type — copy the raster data directly. Going through
          // Graphics2D.drawImage would composite via SrcOver, which
          // premultiplies alpha and rounds away ±1 from each colour channel
          // when alpha doesn't divide 255 cleanly.
+         BufferedImage target = sameTypeCopyTarget(imageType);
          awt.copyData(target.getRaster());
+         return new AwtImage(target);
       } else {
          // Type conversion — Graphics2D handles the colour-space conversion.
+         BufferedImage target = new BufferedImage(awt.getWidth(null), awt.getHeight(null), imageType);
          Graphics g2 = target.getGraphics();
          try {
             g2.drawImage(awt, 0, 0, null);
          } finally {
             g2.dispose();
          }
+         return new AwtImage(target);
       }
-      return new AwtImage(target);
    }
 }
