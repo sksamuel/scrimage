@@ -1,6 +1,7 @@
 package com.sksamuel.scrimage.scaling;
 
 import com.sksamuel.scrimage.AwtImage;
+import com.sksamuel.scrimage.pixels.FastRgb;
 
 import java.awt.image.BufferedImage;
 
@@ -41,7 +42,7 @@ public class AwtNearestNeighbourScale implements Scale {
       // Palette-based sources must keep their own palette, otherwise setRGB snaps
       // every pixel to the default palette of a plain new BufferedImage(w, h, type).
       BufferedImage target = AwtImage.compatibleTarget(in, w, h, type);
-      target.setRGB(0, 0, w, h, dst, 0, w);
+      FastRgb.setRGB(target, 0, 0, w, h, dst);
       return target;
    }
 }
