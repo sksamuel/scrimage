@@ -436,9 +436,9 @@ public class GifSequenceReader {
          // costs nothing meaningful.
          try {
 
-            byte[] bytes = is.readAllBytes();
-            inputLength = bytes.length;
-            in = new BufferedInputStream(new ByteArrayInputStream(bytes));
+            source = is.readAllBytes();
+            inputLength = source.length;
+            in = new BufferedInputStream(new ByteArrayInputStream(source));
 
             readHeader();
             if (!err()) {
