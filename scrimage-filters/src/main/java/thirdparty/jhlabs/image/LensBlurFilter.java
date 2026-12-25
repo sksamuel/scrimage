@@ -178,7 +178,7 @@ public class LensBlurFilter extends AbstractBufferedImageOp {
                     int j;
                     if (imageY < 0)
                         j = fy;
-                    else if (imageY > height)
+                    else if (imageY >= height)
                         j = fy + th - 1;
                     else
                         j = y;
@@ -188,7 +188,7 @@ public class LensBlurFilter extends AbstractBufferedImageOp {
                         int k;
                         if (imageX < 0)
                             k = fx;
-                        else if (imageX > width)
+                        else if (imageX >= width)
                             k = fx + tw - 1;
                         else
                             k = x;
@@ -246,29 +246,39 @@ public class LensBlurFilter extends AbstractBufferedImageOp {
                 fft.transform2D(ar[0], ar[1], cols, rows, false);
                 fft.transform2D(gb[0], gb[1], cols, rows, false);
 
-                // Convert back to RGB pixels, with quadrant remapping
-                int row_flip = w >> 1;
-                int col_flip = h >> 1;
+                // Convert back to RGB pixels, with quadrant remapping (fftshift).
+                // The tile is rows (h) high by cols (w) wide and need not be square
+                // once tileWidth/tileHeight are clamped to the image size, so the
+                // row index must flip by half the rows and iterate over h, while the
+                // column index flips by half the cols. The previous code used w for
+                // both (and iterated y < w), which indexed past the w*h buffers and
+                // threw ArrayIndexOutOfBoundsException on wider-than-tall images (and
+                // silently corrupted taller-than-wide ones). For a square tile (the
+                // common large-image case) this is identical to the old behaviour.
+                int row_flip = h >> 1;
+                int col_flip = w >> 1;
                 int index = 0;
 
                 //FIXME-don't bother converting pixels off image edges
-                for (int y = 0; y < w; y++) {
+                for (int y = 0; y < h; y++) {
                     int ym = y ^ row_flip;
                     int yi = ym * cols;
                     for (int x = 0; x < w; x++) {
                         int xm = yi + (x ^ col_flip);
-                        int a = (int) ar[0][xm];
-                        int r = (int) ar[1][xm];
-                        int g = (int) gb[0][xm];
-                        int b = (int) gb[1][xm];
+                        // Round rather than truncate: the inverse FFT returns values such as
+                        // 254.9997 for an exact 255, and a plain cast darkened every channel
+                        // (including alpha) by one level.
+                        int a = (int) (ar[0][xm] + 0.5f);
+                        int r = (int) (ar[1][xm] + 0.5f);
+                        int g = (int) (gb[0][xm] + 0.5f);
+                        int b = (int) (gb[1][xm] + 0.5f);
 
-                        // Clamp high pixels due to blooming
-                        if (r > 255)
-                            r = 255;
-                        if (g > 255)
-                            g = 255;
-                        if (b > 255)
-                            b = 255;
+                        // Clamp high pixels due to blooming, and clamp low pixels and alpha
+                        // too, as FFT ringing can leave small negative values.
+                        a = PixelUtils.clamp(a);
+                        r = PixelUtils.clamp(r);
+                        g = PixelUtils.clamp(g);
+                        b = PixelUtils.clamp(b);
                         int argb = (a << 24) | (r << 16) | (g << 8) | b;
                         rgb[index++] = argb;
                     }

@@ -11,8 +11,6 @@ import javax.imageio.metadata.IIOMetadata;
 import javax.imageio.metadata.IIOMetadataNode;
 import javax.imageio.stream.MemoryCacheImageOutputStream;
 import java.awt.image.BufferedImage;
-import java.awt.image.DataBuffer;
-import java.awt.image.DataBufferByte;
 import java.awt.image.DataBufferInt;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -73,6 +71,10 @@ public class StreamingGifWriter extends AbstractGifWriter {
       return new StreamingGifWriter(frameDelay, infiniteLoop, compressed);
    }
 
+   /**
+    * A sequence of frames being written to a GIF. Frames may be written until {@link #close()},
+    * after which {@code writeFrame} throws {@link IOException}. {@code close()} is idempotent.
+    */
    public interface GifStream extends AutoCloseable {
       GifStream writeFrame(ImmutableImage image) throws IOException;
 
@@ -122,6 +124,12 @@ public class StreamingGifWriter extends AbstractGifWriter {
          String metaFormatName = imageMetaData.getNativeMetadataFormatName();
 
          IIOMetadataNode root = (IIOMetadataNode) imageMetaData.getAsTree(metaFormatName);
+         // For a palette image type (e.g. TYPE_BYTE_INDEXED) the default metadata carries that
+         // type's palette (the JDK default 6x6x6 cube) as a LocalColorTable. This one metadata
+         // object is passed with every frame, and the writer would emit that table for each of
+         // them, so every frame's indices were decoded against the wrong palette. Without it
+         // the writer derives each frame's colour table from the frame itself.
+         removeLocalColorTable(root);
          populateGraphicsControlNode(root, frameDelay);
          populateCommentsNode(root);
          if (infiniteLoop)
@@ -145,6 +153,14 @@ public class StreamingGifWriter extends AbstractGifWriter {
       }
    }
 
+   private static void removeLocalColorTable(IIOMetadataNode root) {
+      for (int i = root.getLength() - 1; i >= 0; i--) {
+         if ("LocalColorTable".equals(root.item(i).getNodeName())) {
+            root.removeChild(root.item(i));
+         }
+      }
+   }
+
    private GifStream buildStream(ImageWriter writer,
                                  MemoryCacheImageOutputStream ios,
                                  IIOMetadata imageMetaData,
@@ -155,48 +171,11 @@ public class StreamingGifWriter extends AbstractGifWriter {
       return new GifStream() {
 
          private ImmutableImage last = null;
+         private boolean closed = false;
 
          @Override
          public GifStream writeFrame(ImmutableImage image) throws IOException {
-            if (compressed && last != null) {
-               // Copy the input so we don't mutate the caller's image when zero-filling
-               // pixels that match the previous frame (the diff step below).
-               ImmutableImage work = image.copy();
-               DataBuffer workBuffer = work.awt().getRaster().getDataBuffer();
-               DataBuffer lastBuffer = last.awt().getRaster().getDataBuffer();
-               if (workBuffer instanceof DataBufferInt && lastBuffer instanceof DataBufferInt) {
-                  int[] workData = ((DataBufferInt) workBuffer).getData();
-                  int[] lastData = ((DataBufferInt) lastBuffer).getData();
-                  int n = Math.min(workData.length, lastData.length);
-                  for (int i = 0; i < n; i++) {
-                     if (workData[i] == lastData[i]) {
-                        workData[i] = 0;
-                     }
-                  }
-               } else if (workBuffer instanceof DataBufferByte && lastBuffer instanceof DataBufferByte) {
-                  byte[] workData = ((DataBufferByte) workBuffer).getData();
-                  byte[] lastData = ((DataBufferByte) lastBuffer).getData();
-                  int n = Math.min(workData.length, lastData.length);
-                  for (int i = 0; i < n; i++) {
-                     if (workData[i] == lastData[i]) {
-                        workData[i] = 0;
-                     }
-                  }
-               } else {
-                  int size = workBuffer.getSize();
-                  for (int i = 0; i < size; i++) {
-                     if (workBuffer.getElem(i) == lastBuffer.getElem(i)) {
-                        workBuffer.setElem(i, 0);
-                     }
-                  }
-               }
-               last = image.copy();
-               writer.writeToSequence(new IIOImage(work.awt(), null, imageMetaData), imageWriteParam);
-            } else {
-               writer.writeToSequence(new IIOImage(image.awt(), null, imageMetaData), imageWriteParam);
-               last = image.copy();
-            }
-            return this;
+            return writeFrame(image, null, null);
          }
 
          @Override
@@ -211,26 +190,68 @@ public class StreamingGifWriter extends AbstractGifWriter {
 
          @Override
          public GifStream writeFrame(ImmutableImage image, Duration delay, DisposeMethod disposalMethod) throws IOException {
-            setOverriddenGraphicControlExtensionAttributes(delay, disposalMethod);
-            writer.writeToSequence(new IIOImage(image.awt(), null, imageMetaData), imageWriteParam);
+            if (closed) {
+               throw new IOException("stream is closed");
+            }
+            // All overloads funnel through here so that per-frame delay/dispose overrides and the
+            // compressed transparency-diff always compose. Previously the override overloads wrote the
+            // frame directly, which (a) leaked the overridden GraphicControlExtension attributes into
+            // every later frame (the shared imageMetaData was mutated and never restored), and (b) in
+            // compressed mode skipped the diff and the `last` snapshot update, so the next plain frame
+            // diffed against a stale image and zeroed pixels that should have been visible.
+            setGraphicControlExtensionAttributes(delay, disposalMethod);
+            if (compressed && last != null) {
+               // Diff whole ARGB pixels and blank the unchanged ones to fully transparent, so the
+               // previous frame shows through. This used to zero raw buffer elements of the frame's
+               // own type, which only works for TYPE_INT_ARGB: for byte-backed types it zeroed single
+               // channel bytes (an opaque TYPE_4BYTE_ABGR pixel whose colour changed but whose alpha
+               // byte matched became transparent, showing the old colour), and for types without
+               // alpha a zeroed pixel is opaque black rather than transparent.
+               // copy(TYPE_INT_ARGB) always yields a fresh int buffer, so the caller's image is
+               // never mutated.
+               ImmutableImage work = image.copy(TYPE_INT_ARGB);
+               if (work.width == last.width && work.height == last.height) {
+                  int[] workData = ((DataBufferInt) work.awt().getRaster().getDataBuffer()).getData();
+                  int[] lastData = ((DataBufferInt) last.awt().getRaster().getDataBuffer()).getData();
+                  for (int i = 0; i < workData.length; i++) {
+                     if (workData[i] == lastData[i]) {
+                        workData[i] = 0;
+                     }
+                  }
+               }
+               last = image.copy(TYPE_INT_ARGB);
+               writer.writeToSequence(new IIOImage(work.awt(), null, imageMetaData), imageWriteParam);
+            } else {
+               writer.writeToSequence(new IIOImage(image.awt(), null, imageMetaData), imageWriteParam);
+               if (compressed) last = image.copy(TYPE_INT_ARGB);
+            }
             return this;
          }
 
-         private void setOverriddenGraphicControlExtensionAttributes(Duration delay, DisposeMethod disposeMethod)
+         private void setGraphicControlExtensionAttributes(Duration delay, DisposeMethod disposeMethod)
             throws IIOInvalidTreeException {
+            // Both attributes are always written, falling back to the writer's defaults when no
+            // override is given. The shared imageMetaData instance carries the attributes of the
+            // previously written frame, so writing only the non-null overrides would let a
+            // per-frame override leak into every subsequent frame.
             IIOMetadataNode rootOverride = (IIOMetadataNode) imageMetaData.getAsTree(metaFormatName);
             IIOMetadataNode graphicsControlExtensionNodeOverride = getNode(rootOverride, "GraphicControlExtension");
-            if (delay != null) {
-               graphicsControlExtensionNodeOverride.setAttribute("delayTime", (delay.toMillis() / 10L) + "");
-            }
-            if (disposeMethod != null) {
-               graphicsControlExtensionNodeOverride.setAttribute("disposalMethod", disposeMethod.getDisposeMethodValue());
-            }
+            Duration effectiveDelay = delay == null ? frameDelay : delay;
+            graphicsControlExtensionNodeOverride.setAttribute("delayTime", (effectiveDelay.toMillis() / 10L) + "");
+            DisposeMethod effectiveDispose = disposeMethod == null ? DisposeMethod.NONE : disposeMethod;
+            graphicsControlExtensionNodeOverride.setAttribute("disposalMethod", effectiveDispose.getDisposeMethodValue());
             imageMetaData.setFromTree(metaFormatName, rootOverride);
          }
 
          @Override
          public void close() throws IOException {
+            // Idempotent, as AutoCloseable asks. A second close used to call endWriteSequence
+            // on the disposed writer and then close the already closed ios, which surfaced as
+            // a NullPointerException from MemoryCacheImageOutputStream.
+            if (closed) {
+               return;
+            }
+            closed = true;
             try {
                writer.endWriteSequence();
             } finally {

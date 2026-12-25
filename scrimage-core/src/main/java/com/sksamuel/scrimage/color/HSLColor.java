@@ -3,10 +3,10 @@ package com.sksamuel.scrimage.color;
 /**
  * Hue/Saturation/Lightness
  * <p>
- * The hue component should be between0.0and360.0
- * The saturation component should be between0.0and1.0
- * The lightness component should be between0.0and1.0
- * The alpha component should be between0.0and1.0
+ * The hue component should be between 0.0 and 360.0
+ * The saturation component should be between 0.0 and 1.0
+ * The lightness component should be between 0.0 and 1.0
+ * The alpha component should be between 0.0 and 1.0
  */
 public class HSLColor implements Color {
 
@@ -33,7 +33,8 @@ public class HSLColor implements Color {
     }
 
     private static void requireInRange(String component, float value, float bound) {
-        if (value < 0 || value > bound)
+        // negated form so that NaN, for which all comparisons are false, is also rejected
+        if (!(value >= 0 && value <= bound))
             throw new IllegalArgumentException(
                     "HSLColor " + component + " must be in [0, " + bound + "] but was " + value);
     }

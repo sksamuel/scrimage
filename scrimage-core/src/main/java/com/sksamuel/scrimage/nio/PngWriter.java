@@ -68,7 +68,10 @@ public class PngWriter implements ImageWriter {
    @Override
    public void write(AwtImage image, ImageMetadata metadata, OutputStream out) throws IOException {
 
-      ImageTypeSpecifier type = ImageTypeSpecifier.createFromBufferedImageType(image.getType());
+      // createFromRenderedImage rather than createFromBufferedImageType: the latter throws
+      // IllegalArgumentException for TYPE_CUSTOM (type 0), which is what the JDK PNG reader
+      // returns for 16-bit per channel PNGs — so such images could never be written back out.
+      ImageTypeSpecifier type = ImageTypeSpecifier.createFromRenderedImage(image.awt());
       javax.imageio.ImageWriter writer = ImageIO.getImageWriters(type, "png").next();
       try (ImageOutputStream ios = ImageIO.createImageOutputStream(out)) {
          ImageWriteParam param = writer.getDefaultWriteParam();
@@ -80,7 +83,12 @@ public class PngWriter implements ImageWriter {
                   break;
                default:
                   param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
-                  param.setCompressionQuality((9 - compressionLevel) / 8.0f);
+                  // The JDK PNG writer maps quality back to a deflate level as
+                  // 9 - round(9 * quality), so dividing by 9 makes our level N a
+                  // deflate level N. The previous /8 mapping sent level 1 to
+                  // quality 1.0 = deflate level 0 (stored), so MinCompression
+                  // wrote fully uncompressed files, identical to NoCompression.
+                  param.setCompressionQuality((9 - compressionLevel) / 9.0f);
                   break;
             }
          }

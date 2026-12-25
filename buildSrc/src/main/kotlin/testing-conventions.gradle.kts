@@ -9,8 +9,8 @@ plugins {
 }
 
 dependencies {
-   testImplementation("org.jetbrains.kotlin:kotlin-stdlib:2.4.0")
-   val kotest = "6.2.1"
+   testImplementation("org.jetbrains.kotlin:kotlin-stdlib:2.4.20")
+   val kotest = "6.2.4"
    testImplementation("io.kotest:kotest-runner-junit5:$kotest")
    testImplementation("io.kotest:kotest-assertions-core:$kotest")
 }

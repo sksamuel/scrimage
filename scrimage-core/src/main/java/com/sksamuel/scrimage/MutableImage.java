@@ -8,6 +8,7 @@ import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBuffer;
 import java.awt.image.DataBufferInt;
+import java.awt.image.IndexColorModel;
 import java.awt.image.RescaleOp;
 import java.awt.image.WritableRaster;
 import java.util.Arrays;
@@ -63,10 +64,23 @@ public class MutableImage extends AwtImage {
       WritableRaster raster = awt().getRaster();
       DataBuffer buffer = raster.getDataBuffer();
       if (buffer instanceof DataBufferInt) {
-         Object colorElements = awt().getColorModel().getDataElements(target, null);
-         if (colorElements instanceof int[] && ((int[]) colorElements).length == 1) {
-            Arrays.fill(((DataBufferInt) buffer).getData(), ((int[]) colorElements)[0]);
-            return;
+         DataBufferInt intbuffer = (DataBufferInt) buffer;
+         int[] data = intbuffer.getData();
+         // Arrays.fill on the backing array is only valid when the raster maps
+         // 1:1 onto the buffer. A sub-image view (BufferedImage.getSubimage)
+         // shares the parent's buffer with a translated origin and the parent's
+         // scanline stride, so filling the whole array would corrupt parent
+         // pixels outside the view.
+         boolean mapsOneToOne = raster.getSampleModelTranslateX() == 0
+            && raster.getSampleModelTranslateY() == 0
+            && intbuffer.getOffset() == 0
+            && data.length == width * height;
+         if (mapsOneToOne) {
+            Object colorElements = awt().getColorModel().getDataElements(target, null);
+            if (colorElements instanceof int[] && ((int[]) colorElements).length == 1) {
+               Arrays.fill(data, ((int[]) colorElements)[0]);
+               return;
+            }
          }
       }
       // Generic fallback: build the packed-ARGB row once and bulk setRGB it.
@@ -108,9 +122,31 @@ public class MutableImage extends AwtImage {
     * Mutates this image by scaling all pixel values by the given factor (brightness in other words).
     */
    public void rescaleInPlace(double factor) {
+      if (awt().getColorModel() instanceof IndexColorModel) {
+         // RescaleOp rejects palette-based images ("Rescaling cannot be performed on an
+         // indexed image"), and GIFs / PNG-8s load as TYPE_BYTE_INDEXED by default.
+         // Scale the unpacked ARGB values instead, like contrastInPlace; setRGB maps each
+         // result back to the nearest palette entry. Alpha is left untouched, matching
+         // RescaleOp's single-factor behavior.
+         int[] argb = awt().getRGB(0, 0, width, height, null, 0, width);
+         for (int i = 0; i < argb.length; i++) {
+            int p = argb[i];
+            int r = PixelTools.truncate(factor * PixelTools.red(p));
+            int g = PixelTools.truncate(factor * PixelTools.green(p));
+            int b = PixelTools.truncate(factor * PixelTools.blue(p));
+            argb[i] = PixelTools.argb(PixelTools.alpha(p), r, g, b);
+         }
+         awt().setRGB(0, 0, width, height, argb, 0, width);
+         return;
+      }
       RescaleOp rescale = new RescaleOp((float) factor, 0f,
          new RenderingHints(RenderingHints.KEY_COLOR_RENDERING, RenderingHints.VALUE_COLOR_RENDER_QUALITY));
-      rescale.filter(awt(), awt());
+      // Filter into a fresh destination and copy the result back rather than filtering
+      // in place: the JDK's in-place RescaleOp mis-addresses byte-interleaved child
+      // rasters (getSubimage views of TYPE_3BYTE_BGR / TYPE_4BYTE_ABGR images), shifting
+      // channels inside the view and writing pixels of the parent image outside it.
+      BufferedImage rescaled = rescale.filter(awt(), null);
+      awt().setData(rescaled.getRaster());
    }
 
    public void contrastInPlace(double factor) {

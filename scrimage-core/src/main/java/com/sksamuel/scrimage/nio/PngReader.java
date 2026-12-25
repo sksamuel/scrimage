@@ -2,6 +2,8 @@ package com.sksamuel.scrimage.nio;
 
 import ar.com.hjg.pngj.ImageLineHelper;
 import ar.com.hjg.pngj.ImageLineInt;
+import ar.com.hjg.pngj.PngjException;
+import com.sksamuel.scrimage.Dimension;
 import com.sksamuel.scrimage.ImmutableImage;
 import com.sksamuel.scrimage.metadata.ImageMetadata;
 import com.sksamuel.scrimage.pixels.PixelTools;
@@ -13,14 +15,50 @@ import java.awt.image.DataBufferInt;
 import java.awt.image.Raster;
 import java.awt.image.WritableRaster;
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 
 public class PngReader implements ImageReader {
 
    @Override
-   public ImmutableImage read(byte[] bytes, Rectangle rectangle) {
+   public ImmutableImage read(byte[] bytes, Rectangle rectangle) throws IOException {
 
       if (!isPng(bytes))
          return null;
+
+      // pngj reports truncated or malformed input with its own unchecked PngjException (for
+      // example PngjInputException "failed feed bytes" for a truncated file). ImageReader
+      // declares IOException for unreadable input, so surface it as one rather than leaking a
+      // RuntimeException to callers that use this reader directly.
+      try {
+         return decode(bytes, rectangle);
+      } catch (PngjException e) {
+         throw new IOException("Could not read PNG: " + e.getMessage(), e);
+      }
+   }
+
+   /**
+    * Reads the width and height from the PNG's IHDR chunk, which pngj parses on opening,
+    * without decoding any rows.
+    */
+   @Override
+   public Dimension dimensions(byte[] bytes) throws IOException {
+
+      if (!isPng(bytes))
+         return null;
+
+      try {
+         ar.com.hjg.pngj.PngReader pngr = new ar.com.hjg.pngj.PngReader(new ByteArrayInputStream(bytes));
+         try {
+            return new Dimension(pngr.imgInfo.cols, pngr.imgInfo.rows);
+         } finally {
+            pngr.close();
+         }
+      } catch (PngjException e) {
+         throw new IOException("Could not read PNG: " + e.getMessage(), e);
+      }
+   }
+
+   private ImmutableImage decode(byte[] bytes, Rectangle rectangle) {
 
       ar.com.hjg.pngj.PngReader pngr = new ar.com.hjg.pngj.PngReader(new ByteArrayInputStream(bytes));
       // close() in a finally: any exception during the read loop (truncated or
@@ -46,26 +84,81 @@ public class PngReader implements ImageReader {
       int[] matrix = new int[(int) pixelCount];
 
       if (pngr.imgInfo.indexed) {
+         ar.com.hjg.pngj.chunks.PngChunkPLTE plte = pngr.getMetadata().getPLTE();
+         // The tRNS chunk carries per-palette-entry alpha for indexed PNGs.
+         // When present, palette2rgb unpacks 4 channels (RGBA) so the entry's
+         // alpha is honoured; previously it was passed null and every pixel was
+         // forced to alpha 255, silently dropping palette transparency.
+         ar.com.hjg.pngj.chunks.PngChunkTRNS trns = pngr.getMetadata().getTRNS();
          int[] pixels = null;
          for (int row = 0; row < h; row++) {
             ImageLineInt scanline = (ImageLineInt) pngr.readRow();
             if (bitDepth < 8)
                ImageLineHelper.scaleUp(scanline);
-            pixels = ImageLineHelper.palette2rgb(scanline, pngr.getMetadata().getPLTE(), null, pixels);
             int rowOffset = row * w;
-            for (int x = 0, k = 0; x < w; x++, k += 3) {
-               matrix[rowOffset + x] = PixelTools.argb(255, pixels[k], pixels[k + 1], pixels[k + 2]);
+            if (trns == null) {
+               pixels = ImageLineHelper.palette2rgb(scanline, plte, pixels); // 3 channels (RGB)
+               for (int x = 0, k = 0; x < w; x++, k += 3) {
+                  matrix[rowOffset + x] = PixelTools.argb(255, pixels[k], pixels[k + 1], pixels[k + 2]);
+               }
+            } else {
+               pixels = ImageLineHelper.palette2rgb(scanline, plte, trns, pixels); // 4 channels (RGBA)
+               for (int x = 0, k = 0; x < w; x++, k += 4) {
+                  matrix[rowOffset + x] = PixelTools.argb(pixels[k + 3], pixels[k], pixels[k + 1], pixels[k + 2]);
+               }
             }
          }
       } else {
+         // For greyscale (1 channel) and truecolor (3 channels) PNGs the tRNS chunk names a
+         // single sample value / RGB triple that is fully transparent (a colour key). The key
+         // is stored at the file's native bit depth, so it is compared against the raw samples
+         // below, before they are scaled up or reduced to 8 bits.
+         ar.com.hjg.pngj.chunks.PngChunkTRNS trns = pngr.getMetadata().getTRNS();
+         int keyGray = -1;
+         int[] keyRgb = null;
+         if (trns != null && channels == 1) {
+            keyGray = trns.getGray();
+         } else if (trns != null && channels == 3) {
+            keyRgb = trns.getRGB();
+         }
+         boolean[] keyed = (keyGray >= 0 || keyRgb != null) ? new boolean[w] : null;
          for (int row = 0; row < h; row++) {
-            int[] scanline = ((ImageLineInt) pngr.readRow()).getScanline();
+            ImageLineInt line = (ImageLineInt) pngr.readRow();
+            if (keyed != null) {
+               int[] raw = line.getScanline();
+               if (keyRgb != null) {
+                  for (int x = 0, k = 0; x < w; x++, k += 3) {
+                     keyed[x] = raw[k] == keyRgb[0] && raw[k + 1] == keyRgb[1] && raw[k + 2] == keyRgb[2];
+                  }
+               } else {
+                  for (int x = 0; x < w; x++) {
+                     keyed[x] = raw[x] == keyGray;
+                  }
+               }
+            }
+            // pngj returns raw sample values, but PixelTools.argb expects 0-255 per channel:
+            // - bit depths 1/2/4 (grayscale only) arrive unscaled (a 1-bit white pixel is 1,
+            //   not 255) and must be scaled up. Note scaleUp is an explicit no-op for indexed
+            //   lines, so it only has effect here in the non-indexed branch.
+            // - bit depth 16 arrives as 0-65535, so keep the high byte of each sample;
+            //   previously the low byte was kept (via the & 0xFF in PixelTools.argb),
+            //   decoding e.g. a uniform 0x8000 mid-grey as black.
+            if (bitDepth < 8) {
+               ImageLineHelper.scaleUp(line);
+            }
+            int[] scanline = line.getScanline();
+            if (bitDepth == 16) {
+               for (int i = 0; i < scanline.length; i++) {
+                  scanline[i] >>= 8;
+               }
+            }
             int rowOffset = row * w;
             switch (channels) {
                case 1:
                   for (int x = 0, k = 0; x < w; x++, k += channels) {
                      int v = scanline[k];
-                     matrix[rowOffset + x] = PixelTools.argb(255, v, v, v); // greyscale no alpha
+                     int a = (keyed != null && keyed[x]) ? 0 : 255;
+                     matrix[rowOffset + x] = PixelTools.argb(a, v, v, v); // greyscale, alpha only from the tRNS key
                   }
                   break;
                case 2:
@@ -76,7 +169,8 @@ public class PngReader implements ImageReader {
                   break;
                case 3:
                   for (int x = 0, k = 0; x < w; x++, k += channels) {
-                     matrix[rowOffset + x] = PixelTools.argb(255, scanline[k], scanline[k + 1], scanline[k + 2]); // if no alpha then 255 is full opacity
+                     int a = (keyed != null && keyed[x]) ? 0 : 255;
+                     matrix[rowOffset + x] = PixelTools.argb(a, scanline[k], scanline[k + 1], scanline[k + 2]); // no alpha channel, so 255 unless the pixel matches the tRNS key
                   }
                   break;
                case 4:

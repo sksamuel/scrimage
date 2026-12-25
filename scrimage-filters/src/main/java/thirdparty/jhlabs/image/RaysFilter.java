@@ -37,7 +37,6 @@ public class RaysFilter extends MotionBlurOp {
 	/**
      * Set the opacity of the rays.
      * @param opacity the opacity.
-     * @see #getOpacity
      */
 	public void setOpacity(float opacity) {
 		this.opacity = opacity;
@@ -46,7 +45,6 @@ public class RaysFilter extends MotionBlurOp {
 	/**
      * Set the threshold value.
      * @param threshold the threshold value
-     * @see #getThreshold
      */
 	public void setThreshold( float threshold ) {
 		this.threshold = threshold;
@@ -55,7 +53,6 @@ public class RaysFilter extends MotionBlurOp {
 	/**
      * Set the strength of the rays.
      * @param strength the strength.
-     * @see #getStrength
      */
 	public void setStrength( float strength ) {
 		this.strength = strength;
@@ -127,6 +124,13 @@ public class RaysFilter extends MotionBlurOp {
 		if ( !raysOnly ) {
 			g.setComposite( AlphaComposite.SrcOver );
 			g.drawRenderedImage( src, null );
+		} else {
+			// dst may be the source image itself (callers are allowed to pass dst == src),
+			// so skipping the draw above is not enough: clear dst to opaque black so the
+			// output contains only the rays.
+			g.setComposite( AlphaComposite.Src );
+			g.setColor( Color.BLACK );
+			g.fillRect( 0, 0, width, height );
 		}
 		g.setComposite( MiscComposite.getInstance( MiscComposite.ADD, opacity ) );
 		g.drawRenderedImage( rays, null );
