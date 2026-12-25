@@ -1,8 +1,6 @@
 package com.sksamuel.scrimage.nio.internal;
 
 import com.sksamuel.scrimage.DisposeMethod;
-import com.sksamuel.scrimage.ImmutableImage;
-import com.sksamuel.scrimage.nio.GifSequenceWriter;
 import java.awt.AlphaComposite;
 import java.awt.Color;
 import java.awt.Dimension;
@@ -131,6 +129,17 @@ public class GifSequenceReader {
 
    private long maxPixels = DEFAULT_MAX_PIXELS;
 
+   /**
+    * The maximum number of pixels decoded across ALL frames, or 0 to derive it from the
+    * input size, see {@link #setMaxTotalPixels(long)}.
+    */
+   private long maxTotalPixels = 0;
+
+   // length of the encoded GIF being read, used to derive the default total pixel budget
+   private long inputLength;
+   // logical screen pixels materialised so far (one full-screen ARGB image per frame)
+   private long decodedPixels;
+
    // LZW decoder working arrays
    protected short[] prefix;
    protected byte[] suffix;
@@ -139,6 +148,7 @@ public class GifSequenceReader {
 
    protected List<GifFrame> frames; // frames read from current file
    protected int frameCount;
+   protected byte[] source; // the encoded GIF exactly as it was read
 
    /**
     * Returns the maximum number of pixels accepted for the logical screen or for a
@@ -163,6 +173,39 @@ public class GifSequenceReader {
       if (maxPixels < 1)
          throw new IllegalArgumentException("maxPixels must be positive but was " + maxPixels);
       this.maxPixels = maxPixels;
+   }
+
+   /**
+    * Returns the maximum number of pixels decoded across all frames, or 0 if the limit
+    * is derived from the input size (the default).
+    */
+   public long getMaxTotalPixels() {
+      return maxTotalPixels;
+   }
+
+   /**
+    * Sets the maximum number of pixels (logical screen width * height, summed over every
+    * frame) that may be decoded from one GIF. Every frame is materialised as a full
+    * logical-screen TYPE_INT_ARGB image, so this bounds the memory held by the decoded
+    * frames, which {@link #setMaxPixels(long)} alone does not: a few hundred bytes of 1x1
+    * frames on a large logical screen would otherwise demand gigabytes.
+    *
+    * By default (0) the budget is derived from the input: {@link #getMaxPixels()} plus
+    * MaxStackSize (4096) pixels per encoded byte, the same expansion bound used to reject
+    * implausible individual frames.
+    *
+    * @param maxTotalPixels the new limit, which must be positive, or 0 to restore the default
+    */
+   public void setMaxTotalPixels(long maxTotalPixels) {
+      if (maxTotalPixels < 0)
+         throw new IllegalArgumentException("maxTotalPixels must not be negative but was " + maxTotalPixels);
+      this.maxTotalPixels = maxTotalPixels;
+   }
+
+   private long totalPixelBudget() {
+      if (maxTotalPixels > 0) return maxTotalPixels;
+      long perByte = inputLength > Long.MAX_VALUE / MaxStackSize ? Long.MAX_VALUE : inputLength * MaxStackSize;
+      return perByte > Long.MAX_VALUE - maxPixels ? Long.MAX_VALUE : maxPixels + perByte;
    }
 
    static class GifFrame {
@@ -349,27 +392,20 @@ public class GifSequenceReader {
    }
 
    /**
-    * Gets gif image bytes.
+    * Gets the gif image bytes exactly as they were read, so per-frame delays,
+    * disposal methods, loop count and any extensions are all preserved.
+    * Previously this re-encoded the decoded frames through GifSequenceWriter,
+    * which forced every frame's disposal to "none" and applied frame 0's delay
+    * to all frames.
     *
-    * @return GIF InputStream bytes
-    * @throws IOException
+    * @return a copy of the GIF bytes that were read
+    * @throws IOException if no GIF has been read
     */
    public byte[] bytes() throws IOException {
-      // Use the first frame's recorded delay rather than the parser's
-      // (now correctly reset-to-zero) leftover GCE state. GifSequenceWriter
-      // applies a single delay to every frame, so for uniform-delay GIFs
-      // (the common case) this preserves the source's playback timing.
-      // Previously this read the instance `delay` field, which only
-      // happened to hold the last frame's delay because resetFrame was
-      // shadowing rather than resetting it.
-      long frameDelayMs = frames.isEmpty() ? 0 : frames.get(0).delay;
-      return new GifSequenceWriter()
-         .withFrameDelay(frameDelayMs)
-         .withInfiniteLoop(loopCount == 0)
-         .bytes(frames.stream()
-            .map(frame -> frame.image)
-            .map(ImmutableImage::fromAwt)
-            .toArray(ImmutableImage[]::new));
+      if (source == null) {
+         throw new IOException("No GIF has been read");
+      }
+      return source.clone();
    }
 
    /**
@@ -399,7 +435,11 @@ public class GifSequenceReader {
          // every decoded frame is larger than the file it came from, so buffering it
          // costs nothing meaningful.
          try {
-            in = new BufferedInputStream(new ByteArrayInputStream(is.readAllBytes()));
+
+            source = is.readAllBytes();
+            inputLength = source.length;
+            in = new BufferedInputStream(new ByteArrayInputStream(source));
+
             readHeader();
             if (!err()) {
                readContents();
@@ -558,8 +598,19 @@ public class GifSequenceReader {
                code = old_code;
             }
             while (code > clear) {
+               // A valid code expands to at most MaxStackSize pixels. Corrupt data can make the
+               // prefix chain cycle (codes left over from earlier frames or out of order), which
+               // used to run past pixelStack and escape as an ArrayIndexOutOfBoundsException.
+               if (top >= MaxStackSize) {
+                  status = STATUS_FORMAT_ERROR;
+                  return;
+               }
                pixelStack[top++] = suffix[code];
                code = prefix[code];
+            }
+            if (top >= MaxStackSize) {
+               status = STATUS_FORMAT_ERROR;
+               return;
             }
             first = ((int) suffix[code]) & 0xff;
 
@@ -649,9 +700,12 @@ public class GifSequenceReader {
    protected void init() {
       status = STATUS_OK;
       frameCount = 0;
+      decodedPixels = 0;
+      inputLength = 0;
       frames = new ArrayList<>();
       gct = null;
       lct = null;
+      source = null;
    }
 
    /**
@@ -809,6 +863,12 @@ public class GifSequenceReader {
       readLSD();
       if (gctFlag && !err()) {
          gct = readColorTable(gctSize);
+         // readColorTable returns null (and flags a format error) when the file ends inside
+         // the table; dereferencing it escaped AnimatedGifReader as a NullPointerException.
+         if (gct == null || err()) {
+            status = STATUS_FORMAT_ERROR;
+            return;
+         }
          bgColor = gct[bgIndex];
       }
    }
@@ -860,6 +920,17 @@ public class GifSequenceReader {
          return;
       }
 
+      // Every frame, however small its own rectangle, is materialised as a full logical
+      // screen image below, so the per-frame checks above do not bound the total: a few
+      // hundred bytes of 1x1 frames on a 4000x4000 screen demanded 64MB each and exhausted
+      // the heap. Charge each frame's screen against a budget for the whole GIF.
+      long screenPixels = (long) width * (long) height;
+      if (screenPixels > totalPixelBudget() - decodedPixels) {
+         status = STATUS_FORMAT_ERROR;
+         return;
+      }
+      decodedPixels += screenPixels;
+
       // transIndex is read as an unsigned byte (0-255) but the active colour
       // table may hold fewer entries, so guard the index before indexing it.
       boolean applyTransparency = transparency && transIndex < act.length;
@@ -883,6 +954,14 @@ public class GifSequenceReader {
          new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
 
       setPixels(); // transfer pixel data to image
+
+      // The graphic control extension is optional. When it is present with disposal 0
+      // readGraphicControlExt maps it to 1 (keep the previous canvas); do the same when
+      // it is absent, otherwise the next frame sees lastDispose == 0 and is composited
+      // onto a blank canvas instead of over this one.
+      if (dispose == 0) {
+         dispose = 1;
+      }
 
       frames.add(new GifFrame(image, delay, dispose)); // add image to frame list
 
