@@ -1,5 +1,6 @@
 package com.sksamuel.scrimage.nio;
 
+import com.sksamuel.scrimage.Dimension;
 import com.sksamuel.scrimage.ImmutableImage;
 
 import javax.imageio.ImageIO;
@@ -120,6 +121,64 @@ public class ImageIOReader implements ImageReader {
             throw new IOException("No javax.imageio.ImageReader supported this image format; tried " + attempts.size() + " readers; errors=" + attempts);
       } finally {
          iis.close();
+      }
+   }
+
+   /**
+    * Reads the width and height from the image's header via javax.imageio, without decoding
+    * any pixels.
+    */
+   @Override
+   public Dimension dimensions(byte[] bytes) throws IOException {
+
+      if (bytes == null)
+         throw new IOException("bytes cannot be null");
+
+      ImageInputStream iis = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes));
+      if (iis == null)
+         throw new IOException("No ImageInputStream supported this image format");
+
+      try {
+         // See read(...) for why only readers minted here are disposed.
+         boolean ownsReaders = readers.isEmpty();
+         Iterator<javax.imageio.ImageReader> iter;
+         if (ownsReaders)
+            iter = ImageIO.getImageReaders(iis);
+         else
+            iter = readers.iterator();
+
+         List<String> attempts = new ArrayList<>();
+         while (iter.hasNext()) {
+            try {
+               return tryDimensions(iter.next(), iis, ownsReaders);
+            } catch (Exception e) {
+               attempts.add(e.getMessage());
+            }
+         }
+
+         if (attempts.isEmpty())
+            throw new IOException("No javax.imageio.ImageReader supported this image format");
+         else
+            throw new IOException("No javax.imageio.ImageReader supported this image format; tried " + attempts.size() + " readers; errors=" + attempts);
+      } finally {
+         iis.close();
+      }
+   }
+
+   private Dimension tryDimensions(javax.imageio.ImageReader reader,
+                                   ImageInputStream iis,
+                                   boolean ownsReader) throws IOException {
+      try {
+         iis.seek(0);
+         // seekForwardOnly and ignoreMetadata: getWidth/getHeight need only the header.
+         reader.setInput(iis, true, true);
+         return new Dimension(reader.getWidth(0), reader.getHeight(0));
+      } finally {
+         if (ownsReader) {
+            reader.dispose();
+         } else {
+            reader.reset();
+         }
       }
    }
 

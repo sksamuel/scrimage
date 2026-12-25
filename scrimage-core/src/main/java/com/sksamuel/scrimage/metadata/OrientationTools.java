@@ -21,6 +21,23 @@ public class OrientationTools {
       return first != Orientation.Zero;
    }
 
+   /**
+    * Returns true if {@link #reorient} would turn an image with this metadata a quarter turn,
+    * swapping its width and height.
+    */
+   public static boolean swapsDimensions(ImageMetadata metadata) {
+      Orientation first = imageOrientationsOf(metadata).stream().findFirst().orElse(Orientation.Zero);
+      switch (first) {
+         case Ninety:
+         case NinetyMirrored:
+         case TwoSeventy:
+         case TwoSeventyMirrored:
+            return true;
+         default:
+            return false;
+      }
+   }
+
    // The version of this method in scrimage fails when images have tags of type 274
    // that aren't actually orientation tags, which happens occasionally.
    // It seems to happen particularly with Sony cameras

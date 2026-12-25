@@ -119,7 +119,8 @@ public class ImmutableImage extends MutableImage {
     * If the param type is -1, then the source image type will be used, unless the source image
     * has type 0, in which case BufferedImage.TYPE_INT_ARGB will be used.
     *
-    * @param awt the source AWT Image
+    * @param awt  the source AWT Image
+    * @param type the AWT image type to copy into, or -1 (UNDERLYING_DATA_TYPE) to keep the source type
     * @return a new ImmutableImage
     */
    public static ImmutableImage fromAwt(BufferedImage awt, int type) {
@@ -187,7 +188,7 @@ public class ImmutableImage extends MutableImage {
     * This method will also attach metadata.
     *
     * @return a new ImmutableImage loaded from the given file
-    * @deprecated use ImmutableImage.loader().fromFile(file);
+    * @deprecated use ImmutableImage.loader().fromStream(in);
     */
    @Deprecated
    public static ImmutableImage fromFile(File file) throws IOException {
@@ -211,7 +212,7 @@ public class ImmutableImage extends MutableImage {
 
    /**
     * Create a new ImmutableImage that is the given width and height with no initialization.
-    * This will usually result in a default black background (all pixel data defaulting to zeroes)
+    * This will usually result in a transparent background (all pixel data defaulting to zeroes)
     * but that is not guaranteed.
     * The type of the image will be [ImmutableImage.DEFAULT_DATA_TYPE].
     *
@@ -225,12 +226,13 @@ public class ImmutableImage extends MutableImage {
 
    /**
     * Create a new ImmutableImage that is the given width and height and type with no initialization.
-    * This will usually result in a default black background (all pixel data defaulting to zeroes)
-    * but that is not guaranteed.
+    * This will usually result in all pixel data defaulting to zeroes (transparent for types with an
+    * alpha channel, black for opaque types) but that is not guaranteed.
     * The underlying image will have the type specified.
     *
     * @param width  the width of the new image
     * @param height the height of the new image
+    * @param type   the AWT image type to create. See BufferedImage.TYPE_*
     * @return the new Image with the given width and height
     */
    public static ImmutableImage create(int width, int height, int type) {
@@ -240,7 +242,7 @@ public class ImmutableImage extends MutableImage {
 
    /**
     * Create a new ImmutableImage that is the given dimension with no initialization.
-    * This will usually result in a default black background (all pixel data defaulting to zeroes)
+    * This will usually result in a transparent background (all pixel data defaulting to zeroes)
     * but that is not guaranteed.
     * The type of the image will be [ImmutableImage.DEFAULT_DATA_TYPE].
     *
@@ -253,7 +255,7 @@ public class ImmutableImage extends MutableImage {
 
    /**
     * Return a new ImmutableImage with the given width and height, with all pixels set to the supplied colour.
-    * The type of the image will be [ImmutableImage.CANONICAL_DATA_TYPE].
+    * The type of the image will be [ImmutableImage.DEFAULT_DATA_TYPE].
     *
     * @param width  the width of the new Image
     * @param height the height of the new Image
@@ -284,10 +286,15 @@ public class ImmutableImage extends MutableImage {
          Arrays.fill(((DataBufferInt) buffer).getData(), ((int[]) colorElements)[0]);
          return target;
       }
-      for (int h = 0; h < height; h++) {
-         for (int w = 0; w < width; w++) {
-            targetRaster.setDataElements(w, h, colorElements);
-         }
+      if (width <= 0 || height <= 0) return target;
+      // Fill the first row pixel by pixel, then replicate that row's data elements:
+      // one bulk setDataElements per row instead of one call per pixel.
+      for (int w = 0; w < width; w++) {
+         targetRaster.setDataElements(w, 0, colorElements);
+      }
+      Object row = targetRaster.getDataElements(0, 0, width, 1, null);
+      for (int h = 1; h < height; h++) {
+         targetRaster.setDataElements(0, h, width, 1, row);
       }
       return target;
    }
@@ -299,7 +306,7 @@ public class ImmutableImage extends MutableImage {
     *
     * @param in the stream to read the bytes from
     * @return a new Image
-    * @deprecated use ImmutableImage.loader().fromFile(file);
+    * @deprecated use ImmutableImage.loader().fromStream(in);
     */
    @Deprecated
    public static ImmutableImage fromStream(InputStream in) throws IOException {
@@ -316,7 +323,7 @@ public class ImmutableImage extends MutableImage {
     *
     * @param in the stream to read the bytes from
     * @return a new Image
-    * @deprecated use ImmutableImage.loader().fromFile(file);
+    * @deprecated use ImmutableImage.loader().fromStream(in);
     */
    @Deprecated
    public static ImmutableImage fromStream(InputStream in, int type) throws IOException {
@@ -330,7 +337,7 @@ public class ImmutableImage extends MutableImage {
     * Creates a new Image from the resource on the classpath.
     *
     * @return a new Image loaded from the classpath resource
-    * @deprecated use ImmutableImage.loader().fromResource(file);
+    * @deprecated use ImmutableImage.loader().fromResource(path);
     */
    @Deprecated
    public static ImmutableImage fromResource(String path) throws IOException {
@@ -339,7 +346,7 @@ public class ImmutableImage extends MutableImage {
 
    /**
     * @return a new Image loaded from the classpath resource using the given image type
-    * @deprecated use ImmutableImage.loader().fromResource(file);
+    * @deprecated use ImmutableImage.loader().fromResource(path);
     */
    @Deprecated
    public static ImmutableImage fromResource(String path, int type) throws IOException {
@@ -349,7 +356,7 @@ public class ImmutableImage extends MutableImage {
    /**
     * Create a new Image from an array of pixels. The specified
     * width and height must match the number of pixels.
-    * The image's type will be CANONICAL_DATA_TYPE.
+    * The image's type will be DEFAULT_DATA_TYPE.
     *
     * @return a new Image
     */
@@ -381,7 +388,7 @@ public class ImmutableImage extends MutableImage {
     *
     * @param bytes the bytes from the format stream
     * @return a new Image
-    * @deprecated use ImmutableImage.loader().fromBytes(file);
+    * @deprecated use ImmutableImage.loader().fromBytes(bytes);
     */
    @Deprecated
    public static ImmutableImage parse(byte[] bytes) throws IOException {
@@ -399,7 +406,7 @@ public class ImmutableImage extends MutableImage {
     *
     * @param bytes the bytes from the format stream
     * @return a new Image
-    * @deprecated use ImmutableImage.loader().fromBytes(file);
+    * @deprecated use ImmutableImage.loader().fromBytes(bytes);
     */
    @Deprecated
    public static ImmutableImage parse(byte[] bytes, int type) throws IOException {
@@ -434,7 +441,7 @@ public class ImmutableImage extends MutableImage {
     * invoked with Color.WHITE then the image returned would have that 20 pixel row
     * removed.
     * <p>
-    * This method is useful when images have an abudance of a single colour around them.
+    * This method is useful when images have an abundance of a single colour around them.
     *
     * @param color          the color to match
     * @param colorTolerance the amount of tolerance to use when determining whether
@@ -465,13 +472,18 @@ public class ImmutableImage extends MutableImage {
     * If the source has BufferedImage.TYPE_CUSTOM (type 0) — which can't be
     * fed into a BufferedImage(width, height, type) constructor — falls back
     * to DEFAULT_DATA_TYPE, matching fromAwt's policy.
+    * <p>
+    * Palette-based (IndexColorModel) images keep their own palette: the blank image
+    * shares this image's IndexColorModel rather than getting Java's default palette,
+    * so colours of this image can be written to it exactly. Any other colour written to
+    * it snaps to the nearest entry of this image's palette.
     *
     * @return a new Image that is a clone of this image but with uninitialized data
     */
    public ImmutableImage blank() {
       int type = getType();
       if (type == 0) type = DEFAULT_DATA_TYPE;
-      return create(width, height, type);
+      return wrapAwt(AwtImage.compatibleTarget(awt(), width, height, type));
    }
 
    /**
@@ -493,8 +505,9 @@ public class ImmutableImage extends MutableImage {
     * This operation differs from max, in that max will scale an image up to be as large as it can be
     * inside the constraints. Bound will keep the image the same if its already within the constraints.
     *
-    * @param w the maximum width
-    * @param h the maximum height
+    * @param w           the maximum width
+    * @param h           the maximum height
+    * @param scaleMethod the type of scaling method to use if the image must be scaled down
     * @return the constrained image.
     */
    public ImmutableImage bound(int w, int h, ScaleMethod scaleMethod) {
@@ -596,7 +609,7 @@ public class ImmutableImage extends MutableImage {
     * Apply the given image with this image using the given composite.
     * The original image is unchanged.
     *
-    * @param composite   the composite to use. See com.sksamuel.scrimage.Composite.
+    * @param composite   the composite to use. See com.sksamuel.scrimage.composite.Composite.
     * @param applicative the image to apply with the composite.
     * @return A new image with the given image applied using the given composite.
     */
@@ -749,7 +762,7 @@ public class ImmutableImage extends MutableImage {
       ImmutableImage scaled = scaleTo(coveredDimensions.getX(), coveredDimensions.getY(), scaleMethod);
       Dimension dim = position.calculateXY(targetWidth, targetHeight, coveredDimensions.getX(), coveredDimensions.getY());
       ImmutableImage result = create(targetWidth, targetHeight, imageType);
-      result.overlayInPlace(scaled.awt(), dim.getX(), dim.getY());
+      overlayOntoFill(result, scaled.awt(), dim.getX(), dim.getY(), Colors.Transparent.awt());
       return result.associateMetadata(metadata);
    }
 
@@ -775,12 +788,7 @@ public class ImmutableImage extends MutableImage {
       ImmutableImage target = blank();
       Painter temp = painter;
       if (painter instanceof LinearGradient) {
-         LinearGradient linear = (LinearGradient) painter;
-         if (linear.getX1() == Integer.MIN_VALUE && linear.getX2() == Integer.MAX_VALUE) {
-            temp = new LinearGradient(0, 0, linear.getColor1(), width, 0, linear.getColor2());
-         } else if (linear.getY1() == Integer.MIN_VALUE && linear.getY2() == Integer.MAX_VALUE) {
-            temp = new LinearGradient(0, 0, linear.getColor1(), 0, height, linear.getColor2());
-         }
+         temp = ((LinearGradient) painter).resolve(width, height);
       }
       Painter finalTemp = temp;
       target.toCanvas().drawInPlace(new FilledRect(0, 0, width, height, g2 -> g2.setPainter(finalTemp)));
@@ -809,7 +817,7 @@ public class ImmutableImage extends MutableImage {
     * Palette-based (IndexColorModel) images are returned as TYPE_INT_ARGB because a
     * palette cannot represent the transformed colours.
     *
-    * @param filter the filter to apply. See com.sksamuel.scrimage.Filter.
+    * @param filter the filter to apply. See com.sksamuel.scrimage.filter.Filter.
     * @return A new image with the given filter applied.
     */
    public ImmutableImage filter(Filter filter) throws IOException {
@@ -917,12 +925,15 @@ public class ImmutableImage extends MutableImage {
       Dimension dim = position.calculateXY(canvasWidth, canvasHeight, wh.getX(), wh.getY());
       ImmutableImage scaled = scaleTo(wh.getX(), wh.getY(), scaleMethod);
       ImmutableImage result = ImmutableImage.filled(canvasWidth, canvasHeight, color, imageType);
-      result.overlayInPlace(scaled.awt(), dim.getX(), dim.getY());
+      overlayOntoFill(result, scaled.awt(), dim.getX(), dim.getY(), color);
       return result.associateMetadata(metadata);
    }
 
    /**
     * Returns the most n used colours in this image.
+    * <p>
+    * The returned palette holds at most n colours; an image with fewer distinct colours than
+    * requested yields a shorter palette rather than padding it with colours that do not occur.
     *
     * @param colours how many colours to quantize for.
     * @return an array of the most used colours in this image
@@ -999,6 +1010,40 @@ public class ImmutableImage extends MutableImage {
    }
 
    /**
+    * Draws {@code overlay} at (x, y) onto {@code target}, a freshly created image whose every
+    * pixel is the single colour {@code fill}. This is SrcOver, exactly as overlayInPlace.
+    * <p>
+    * When the fill is fully transparent, SrcOver reduces to "the overlay pixel, or the existing
+    * pixel where the overlay is fully transparent". Java2D computes it through a premultiplied
+    * blit instead, which loses colour precision at low alpha (alpha 5: 0x40ff80 came back as
+    * 0x33ff99), so pad/translate/resizeTo/fit/cover did not reproduce translucent pixels. For a
+    * TYPE_INT_ARGB target and an sRGB overlay the result is therefore computed directly. Other
+    * targets, fills and colour spaces (e.g. linear CS_GRAY, whose getRGB differs from what
+    * Java2D draws) keep the Graphics2D path unchanged.
+    */
+   private static void overlayOntoFill(ImmutableImage target, BufferedImage overlay, int x, int y, Color fill) {
+      if (fill.getAlpha() != 0
+         || target.getType() != BufferedImage.TYPE_INT_ARGB
+         || !overlay.getColorModel().getColorSpace().isCS_sRGB()) {
+         target.overlayInPlace(overlay, x, y);
+         return;
+      }
+      int x0 = Math.max(0, x);
+      int y0 = Math.max(0, y);
+      int x1 = (int) Math.min(target.width, (long) x + overlay.getWidth());
+      int y1 = (int) Math.min(target.height, (long) y + overlay.getHeight());
+      if (x1 <= x0 || y1 <= y0) return;
+      int w = x1 - x0;
+      int h = y1 - y0;
+      int[] src = overlay.getRGB(x0 - x, y0 - y, w, h, null, 0, w);
+      int[] dst = target.awt().getRGB(x0, y0, w, h, null, 0, w);
+      for (int i = 0; i < src.length; i++) {
+         if ((src[i] >>> 24) != 0) dst[i] = src[i];
+      }
+      target.awt().setRGB(x0, y0, w, h, dst, 0, w);
+   }
+
+   /**
     * Applies an affine transform in place.
     *
     * @return the BufferedImage resulting from applying the affine transform
@@ -1059,7 +1104,7 @@ public class ImmutableImage extends MutableImage {
     *
     * @param maxW the maximum width
     * @param maxH the maximum height
-    * @return A new image that is the result of the binding.
+    * @return A new image that is the result of the bounding.
     */
    public ImmutableImage max(int maxW, int maxH, ScaleMethod scaleMethod) {
       Dimension dimensions = DimensionTools.dimensionsToFit(new Dimension(maxW, maxH), new Dimension(width, height));
@@ -1072,6 +1117,18 @@ public class ImmutableImage extends MutableImage {
    }
 
    /**
+    * Returns a new image that is the result of overlaying the given image over this image
+    * with its (0,0) coordinate placed at (0,0) of this image.
+    * This is a convenience method for calling overlay(overlayImage, 0, 0).
+    *
+    * @param overlayImage the image to overlay
+    * @return a new Image with the given image overlaid.
+    */
+   public ImmutableImage overlay(AwtImage overlayImage) {
+      return overlay(overlayImage, 0, 0);
+   }
+
+   /**
     * Returns a new image that is the result of overlaying the given image over this image.
     * That is, the existing image ends up being "under" the image parameter.
     * The x / y parameters determine where the (0,0) coordinate of the overlay should be placed.
@@ -1079,12 +1136,11 @@ public class ImmutableImage extends MutableImage {
     * If the image to render exceeds the boundaries of the source image, then the excess
     * pixels will be ignored.
     *
+    * @param overlayImage the image to overlay
+    * @param x            the x coordinate in this image at which to place the overlay's (0,0)
+    * @param y            the y coordinate in this image at which to place the overlay's (0,0)
     * @return a new Image with the given image overlaid.
     */
-   public ImmutableImage overlay(AwtImage overlayImage) {
-      return overlay(overlayImage, 0, 0);
-   }
-
    public ImmutableImage overlay(AwtImage overlayImage, int x, int y) {
       ImmutableImage target = copy();
       target.overlayInPlace(overlayImage.awt(), x, y);
@@ -1109,7 +1165,7 @@ public class ImmutableImage extends MutableImage {
     *
     * @param scaleFactor the scaleFactor. 1 retains original size. 0.5 is half. 2 double. etc
     * @param position    where to position the original image after the canvas size change. Defaults to centre.
-    * @param background  the color to use for expande background areas.
+    * @param background  the color to use for expanded background areas.
     * @return a new Image that is the result of resizing the canvas.
     */
    public ImmutableImage resize(double scaleFactor, Position position, Color background) {
@@ -1122,7 +1178,7 @@ public class ImmutableImage extends MutableImage {
     *
     * @param scaleFactor the scaleFactor. 1 retains original size. 0.5 is half. 2 double. etc
     * @param position    where to position the original image after the canvas size change. Defaults to centre.
-    * @param background  the color to use for expande background areas.
+    * @param background  the color to use for expanded background areas.
     * @param imageType   the AWT image type to create. See BufferedImage.TYPE_*
     * @return a new Image that is the result of resizing the canvas; each dimension is at least 1.
     */
@@ -1200,7 +1256,7 @@ public class ImmutableImage extends MutableImage {
       else {
          Dimension dim = position.calculateXY(targetWidth, targetHeight, width, height);
          ImmutableImage result = filled(targetWidth, targetHeight, background, imageType);
-         result.overlayInPlace(awt(), dim.getX(), dim.getY());
+         overlayOntoFill(result, awt(), dim.getX(), dim.getY(), background);
          return result.associateMetadata(metadata);
       }
    }
@@ -1268,6 +1324,7 @@ public class ImmutableImage extends MutableImage {
     * Resize will resize the canvas, it will not scale the image.
     * This is like a "canvas resize" in Photoshop.
     *
+    * @param targetHeight the height of the new canvas; the width is derived to keep the original aspect ratio
     * @return a new Image that is the result of resizing the canvas.
     */
    public ImmutableImage resizeToHeight(int targetHeight) {
@@ -1278,7 +1335,9 @@ public class ImmutableImage extends MutableImage {
     * Resize will resize the canvas, it will not scale the image.
     * This is like a "canvas resize" in Photoshop.
     *
-    * @param position where to position the original image after the canvas size change
+    * @param targetHeight the height of the new canvas; the width is derived to keep the original aspect ratio
+    * @param position     where to position the original image after the canvas size change
+    * @param background   the color to use for expanded background areas
     * @return a new Image that is the result of resizing the canvas.
     */
    public ImmutableImage resizeToHeight(int targetHeight, Position position, Color background) {
@@ -1289,8 +1348,10 @@ public class ImmutableImage extends MutableImage {
     * Resize will resize the canvas, it will not scale the image.
     * This is like a "canvas resize" in Photoshop.
     *
-    * @param position  where to position the original image after the canvas size change
-    * @param imageType the AWT image type to create. See BufferedImage.TYPE_*
+    * @param targetHeight the height of the new canvas; the width is derived to keep the original aspect ratio
+    * @param position     where to position the original image after the canvas size change
+    * @param background   the color to use for expanded background areas
+    * @param imageType    the AWT image type to create. See BufferedImage.TYPE_*
     * @return a new Image that is the result of resizing the canvas.
     */
    public ImmutableImage resizeToHeight(int targetHeight, Position position, Color background, int imageType) {
@@ -1304,6 +1365,7 @@ public class ImmutableImage extends MutableImage {
     * Resize will resize the canvas, it will not scale the image.
     * This is like a "canvas resize" in Photoshop.
     *
+    * @param targetWidth the width of the new canvas; the height is derived to keep the original aspect ratio
     * @return a new Image that is the result of resizing the canvas.
     */
    public ImmutableImage resizeToWidth(int targetWidth) {
@@ -1314,7 +1376,9 @@ public class ImmutableImage extends MutableImage {
     * Resize will resize the canvas, it will not scale the image.
     * This is like a "canvas resize" in Photoshop.
     *
-    * @param position where to position the original image after the canvas size change
+    * @param targetWidth the width of the new canvas; the height is derived to keep the original aspect ratio
+    * @param position    where to position the original image after the canvas size change
+    * @param background  the color to use for expanded background areas
     * @return a new Image that is the result of resizing the canvas.
     */
    public ImmutableImage resizeToWidth(int targetWidth, Position position, Color background) {
@@ -1325,8 +1389,10 @@ public class ImmutableImage extends MutableImage {
     * Resize will resize the canvas, it will not scale the image.
     * This is like a "canvas resize" in Photoshop.
     *
-    * @param position  where to position the original image after the canvas size change
-    * @param imageType the AWT image type to create. See BufferedImage.TYPE_*
+    * @param targetWidth the width of the new canvas; the height is derived to keep the original aspect ratio
+    * @param position    where to position the original image after the canvas size change
+    * @param background  the color to use for expanded background areas
+    * @param imageType   the AWT image type to create. See BufferedImage.TYPE_*
     * @return a new Image that is the result of resizing the canvas.
     */
    public ImmutableImage resizeToWidth(int targetWidth, Position position, Color background, int imageType) {
@@ -1460,7 +1526,7 @@ public class ImmutableImage extends MutableImage {
       // overlayInPlace. Going through overlay() would clone that just-created
       // buffer first (a full-image copy) for no reason.
       ImmutableImage result = filled(w, h, color);
-      result.overlayInPlace(awt(), left, top);
+      overlayOntoFill(result, awt(), left, top, color);
       return result.associateMetadata(metadata);
    }
 
@@ -1513,7 +1579,7 @@ public class ImmutableImage extends MutableImage {
 
    /**
     * Creates a new Image by adding k columns of pixels to the right.
-    * This is a convenience method for calling padWith(0,0,k,0,color).
+    * This is a convenience method for calling padWith(0,0,k,0,Transparent).
     *
     * @param k the number of columns to pad by
     * @return the new Image
@@ -1550,7 +1616,7 @@ public class ImmutableImage extends MutableImage {
    }
 
    /**
-    * Convenience method for scaleToWidth(targetWith, scaleMethod)
+    * Convenience method for scaleToWidth(targetWidth, ScaleMethod.Bicubic)
     *
     * @return a new Image scaled to the given target width
     */
@@ -1679,7 +1745,7 @@ public class ImmutableImage extends MutableImage {
     *
     * @param targetWidth  the target width
     * @param targetHeight the target height
-    * @param scaleMethod  the type of scaling method to use. Defaults to SmoothScale
+    * @param scaleMethod  the type of scaling method to use. Defaults to Bicubic
     * @return a new Image that is the result of scaling this image
     */
    public ImmutableImage scaleTo(int targetWidth,
@@ -1886,10 +1952,12 @@ public class ImmutableImage extends MutableImage {
       // Preserve the source image's type so cropping (and trim/autocrop/takeX,
       // which delegate here) doesn't silently promote e.g. a TYPE_INT_RGB image
       // to TYPE_INT_ARGB. TYPE_CUSTOM (0) can't be fed to the BufferedImage type
-      // constructor, so fall back to the default ARGB type for it.
+      // constructor, so fall back to the default ARGB type for it. Palette-based
+      // images must keep their own palette (compatibleTarget), otherwise setRGB
+      // would snap every pixel to the default palette.
       int type = awt().getType();
       if (type == BufferedImage.TYPE_CUSTOM) type = DEFAULT_DATA_TYPE;
-      ImmutableImage result = ImmutableImage.create(w, h, type);
+      ImmutableImage result = wrapAwt(AwtImage.compatibleTarget(awt(), w, h, type));
       result.awt().setRGB(0, 0, w, h, argb, 0, w);
       return result.associateMetadata(metadata);
    }
@@ -2014,7 +2082,7 @@ public class ImmutableImage extends MutableImage {
       // fill() returns a fresh, unshared image, so draw straight into it with
       // overlayInPlace rather than overlay(), which would clone it first.
       ImmutableImage result = fill(bg);
-      result.overlayInPlace(awt(), x, y);
+      overlayOntoFill(result, awt(), x, y, bg);
       return result.associateMetadata(metadata);
    }
 
@@ -2035,7 +2103,7 @@ public class ImmutableImage extends MutableImage {
     * @param top    the number of pixels to trim from the top
     * @param right  the number of pixels to trim from the right
     * @param bottom the number of pixels to trim from the bottom
-    * @return a new Image with the dimensions width-trim*2, height-trim*2
+    * @return a new Image with the dimensions width-left-right, height-top-bottom
     */
    public ImmutableImage trim(int left, int top, int right, int bottom) {
       // Validate up front so the caller gets a useful diagnostic (which

@@ -1,5 +1,6 @@
 package com.sksamuel.scrimage.nio;
 
+import com.sksamuel.scrimage.Dimension;
 import com.sksamuel.scrimage.ImageParseException;
 import com.sksamuel.scrimage.ImmutableImage;
 import com.sksamuel.scrimage.UnsupportedFormatException;
@@ -36,6 +37,41 @@ public class ImageReaders {
 
    public static ImmutableImage read(ImageSource source, Rectangle rectangle, ClassLoader classloader) throws IOException {
       return read(source, rectangle, classloader == null ? defaultReaders : detectReaders(classloader));
+   }
+
+   public static Dimension dimensions(ImageSource source, ClassLoader classloader) throws IOException {
+      return dimensions(source, classloader == null ? defaultReaders : detectReaders(classloader));
+   }
+
+   /**
+    * Attempts to read the width and height of an image from the given source, using the
+    * supplied image readers, each of which reads them from the format's header where it can
+    * (see {@link ImageReader#dimensions(byte[])}).
+    *
+    * @param source  the image source
+    * @param readers the readers that should be used to attempt to measure this image.
+    * @return the width and height of the image, as stored
+    */
+   public static Dimension dimensions(ImageSource source, List<ImageReader> readers) throws IOException {
+      List<Throwable> errors = new ArrayList<>();
+      byte[] bytes = source.read();
+      for (ImageReader reader : readers) {
+         try {
+            Dimension dimension = reader.dimensions(bytes);
+            if (dimension == null) {
+               errors.add(new IOException(reader + " failed"));
+            } else {
+               return dimension;
+            }
+         } catch (Exception e) {
+            errors.add(new IOException(reader.toString() + " failed due to " + e.getMessage(), e));
+         }
+      }
+      Format format = FormatDetector.detect(bytes).orElse(null);
+      if (format == null)
+         throw new UnsupportedFormatException(errors);
+      else
+         throw new ImageParseException(errors, format);
    }
 
    /**
