@@ -74,4 +74,11 @@ class GifSequenceReaderTotalPixelBudgetTest : FunSpec({
       reader.maxTotalPixels shouldBe 0L
       shouldThrow<IllegalArgumentException> { reader.maxTotalPixels = -1 }
    }
+
+   test("resetting maxTotalPixels to 0 restores the derived budget") {
+      val reader = GifSequenceReader()
+      reader.maxTotalPixels = 1L
+      reader.maxTotalPixels = 0L
+      reader.read(ByteArrayInputStream(gif(100, 100, 1))) shouldBe GifSequenceReader.STATUS_OK
+   }
 })

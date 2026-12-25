@@ -690,6 +690,7 @@ public class GifSequenceReader {
       status = STATUS_OK;
       frameCount = 0;
       decodedPixels = 0;
+      inputLength = 0;
       frames = new ArrayList<>();
       gct = null;
       lct = null;
